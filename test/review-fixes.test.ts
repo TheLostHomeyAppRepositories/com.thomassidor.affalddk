@@ -5,6 +5,7 @@ import type { AddressInfo } from 'net';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import { GarbageCollection } from '../lib/affalddk/collection';
+import { addDays } from '../lib/affalddk/dates';
 import { AffaldDKNoConnection } from '../lib/affalddk/errors';
 import { HttpClient } from '../lib/affalddk/http';
 import { ProvasAPI } from '../lib/affalddk/providers/misc-json';
@@ -37,6 +38,39 @@ describe('Herning around New Year', () => {
     expect(dates('2026-12-28', 'Mandag', 'Ugenumre: 53,2')).toEqual(['2026-12-28', '2027-01-11']);
     expect(dates('2027-01-01', 'Mandag', 'Ugenumre: 2,4')).toEqual(['2027-01-11', '2027-01-25']); // week 53 of 2026
     expect(dates('2025-12-30', 'Mandag', 'Ugenumre: 2,4')).toEqual(['2026-01-05', '2026-01-19']); // week 1 of 2026
+  });
+
+  // The cases of upstream's own fix (briis/affalddk 864b9b8, #496)
+  it('finds even and odd weeks from every day across New Year 2026-2027', () => {
+    const next = (list: string[], today: string) => list.find((d) => d >= today);
+    for (let today = '2026-12-21'; today <= '2027-01-18'; today = addDays(today, 1)) {
+      // Mondays of weeks 52, 2 and 4, and of weeks 53, 1 and 3
+      expect(dates(today, 'Mandag', 'Lige uger'), today).toEqual([next(['2026-12-21', '2027-01-11', '2027-01-25'], today)]);
+      expect(dates(today, 'Mandag', 'Ulige uger'), today).toEqual([next(['2026-12-28', '2027-01-04', '2027-01-18'], today)]);
+    }
+  });
+
+  it('gives the listed weeks the same dates before and after New Year', () => {
+    for (const today of ['2026-12-22', '2026-12-28', '2027-01-01', '2027-01-03']) {
+      expect(dates(today, 'Mandag', 'Ugenumre: 53,3,6'), today).toEqual(['2026-12-28', '2027-01-18', '2027-02-08']);
+    }
+    expect(dates('2025-12-29', 'Mandag', 'Ugenumre: 3,6,9')).toEqual(['2026-01-12', '2026-02-02', '2026-02-23']);
+  });
+
+  it('uses the current date in a long-running app, and fetches again after a failure', async () => {
+    const card = (fraction: string, info: string) => `<div class="route-card"><div class="route-title">${fraction}</div>
+      <div class="day-box"><div class="day-name">Mandag</div><div>${info}</div></div></div>`;
+    const good = card('240 l mad/restaffald', 'Lige uger') + card('240 l papir/pap - metal/plast', 'Ugenumre: 53,3,6');
+    let html = good;
+    let today = '2026-12-22';
+    const gc = new GarbageCollection('Herning', { http: client(async () => new Response(html)), today: () => today });
+    const fetched = async () => [...new Set((await gc.getPickupEvents('906426')).map((e) => e.date))];
+    expect(await fetched()).toEqual(['2026-12-28', '2027-01-11', '2027-01-18', '2027-02-08']);
+    today = '2027-01-01';
+    html = good + card('240 l mad/restaffald', 'Lige uger').replace('Mandag', 'Ferie');
+    await expect(fetched()).rejects.toThrow('Failed to convert date');
+    html = good;
+    expect(await fetched()).toEqual(['2027-01-11', '2027-01-18', '2027-02-08']);
   });
 });
 
