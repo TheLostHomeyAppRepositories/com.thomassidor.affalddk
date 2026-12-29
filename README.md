@@ -87,7 +87,7 @@ The calendar comes straight from Homey (port 8090), so it only updates while you
 
 Affald DK needs a **Homey Pro** with Homey 12.9 or newer.
 
-**[Install the test version from the Homey App Store](https://homey.app/en-dk/app/com.thomassidor.affalddk/test/)** (1.0.0, in testing).
+**[Install it from the Homey App Store](https://homey.app/en-dk/app/com.thomassidor.affalddk/)**.
 
 <details>
 <summary>Or install from source</summary>
