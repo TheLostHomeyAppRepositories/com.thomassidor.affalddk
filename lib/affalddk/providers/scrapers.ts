@@ -2,7 +2,7 @@
 import { DateStr, isoWeek, parseDate, weekdayWeekToDate, ymd, isValidDate } from '../dates';
 import { AffaldDKNoConnection, AffaldDKNotSupportedError } from '../errors';
 import { reportMissingType } from '../fractions';
-import { cheerio, childTags, htmlUnescape, pyQuoteCp1252, textRaw, textStrip } from '../parsers/html';
+import { attr, childTags, findAll, htmlUnescape, parseHtml, pyQuoteCp1252, textRaw, textStrip } from '../parsers/html';
 import { parseAffaldonlinePdf } from '../parsers/pdf';
 import { ProviderBase, RawPickup, splitHousenumber } from './base';
 
@@ -58,15 +58,14 @@ export class AffaldKKAPI extends ProviderBase {
   }
 
   static scrape(htm: string): Array<{ date: string; fraction: string }> {
-    const $ = cheerio.load(htm);
     const out: Array<{ date: string; fraction: string }> = [];
-    $('div.calendar-waste-date').each((_i, dateDiv) => {
-      const dateEl = $(dateDiv).find('div.date').get(0);
+    for (const dateDiv of findAll(parseHtml(htm), 'div', 'calendar-waste-date')) {
+      const dateEl = findAll(dateDiv, 'div', 'date')[0];
       const lines = textRaw(dateEl).split('\n').map((l) => l.trim()).filter(Boolean);
-      if (!lines.length) return;
+      if (!lines.length) continue;
       const dateStr = (lines[0].split(',')[1] ?? '').trim().toLowerCase();
       for (const fraction of lines.slice(1)) out.push({ date: dateStr, fraction });
-    });
+    }
     return out;
   }
 
@@ -89,18 +88,17 @@ export class RenoDjursAPI extends ProviderBase {
 
   async fetchRaw(addressId: string): Promise<Array<Record<string, string>>> {
     const html = await this.http.get<string>(`${this.urlBase}/Ordninger.aspx?id=${addressId}`, { text: true });
-    const $ = cheerio.load(html);
-    const table = $('table.table--compact').first();
-    if (!table.length) throw new AffaldDKNoConnection('RenoDjurs: no pickup table in response');
-    const headers = table.find('thead').first().find('th').toArray().map((th) => textStrip(th));
+    const table = findAll(parseHtml(html), 'table', 'table--compact')[0];
+    if (!table) throw new AffaldDKNoConnection('RenoDjurs: no pickup table in response');
+    const headers = findAll(findAll(table, 'thead')[0], 'th').map((th) => textStrip(th));
     const rows: Array<Record<string, string>> = [];
-    table.find('tbody').first().find('tr').each((_i, tr) => {
-      const tds = $(tr).find('td').toArray();
-      if (tds.length !== headers.length) return;
+    for (const tr of findAll(findAll(table, 'tbody')[0], 'tr')) {
+      const tds = findAll(tr, 'td');
+      if (tds.length !== headers.length) continue;
       const row: Record<string, string> = {};
       headers.forEach((h, i) => { row[h] = textStrip(tds[i]); });
       if (row['Næste tømningsdag']) rows.push(row);
-    });
+    }
     return rows;
   }
 
@@ -132,15 +130,14 @@ export class AffaldWebAPI extends ProviderBase {
       headers: { 'User-Agent': FIREFOX_UA, Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
       text: true,
     });
-    const $ = cheerio.load(html);
     const out: Array<{ fraction: string; day: string; weeks: Array<[number, number]> }> = [];
-    $('div.route-card').each((_i, card) => {
-      const fraction = textStrip($(card).find('div.route-title').get(0));
-      const day = textStrip($(card).find('div.day-name').get(0));
-      const dayBox = $(card).find('div.day-box').get(0);
+    for (const card of findAll(parseHtml(html), 'div', 'route-card')) {
+      const fraction = textStrip(findAll(card, 'div', 'route-title')[0]);
+      const day = textStrip(findAll(card, 'div', 'day-name')[0]);
+      const dayBox = findAll(card, 'div', 'day-box')[0];
       const weekInfo = textStrip(childTags(dayBox, 'div')[1]);
       out.push({ fraction, day, weeks: this.getWeeks(weekInfo) });
-    });
+    }
     return out;
   }
 
@@ -209,24 +206,23 @@ export class AffaldOnlineWeb extends ProviderBase {
       const html = await this.http.get<string>(`${this.urlBase}/husnrCal.php`, {
         params: { vejnavn: streetItem.vejnavn, postnr: streetItem.postnr }, text: true,
       });
-      const $ = cheerio.load(html);
-      $('select#SelHusNr option').each((_i, opt) => {
-        const number = $(opt).text().trim();
+      const select = findAll(parseHtml(html), 'select').find((el) => attr(el, 'id') === 'SelHusNr');
+      for (const opt of findAll(select, 'option')) {
+        const number = textRaw(opt).trim();
         if (number.includes(houseNumber)) {
           this.updateAddressList({
             name: `${streetItem.vejnavn} ${number}, ${streetItem.postnr} ${streetItem.Bynavn}`,
-            id: $(opt).attr('value'),
+            id: attr(opt, 'value'),
           }, 'name', 'id');
         }
-      });
+      }
     }
     return Object.keys(this.addressList);
   }
 
   async fetchRaw(addressId: string): Promise<MaterielRow[]> {
     const html = await this.http.post<string>(`${this.urlBase}/showInfo.php`, { form: { values: addressId }, text: true });
-    const $ = cheerio.load(html);
-    const table = $('table').get(0);
+    const table = findAll(parseHtml(html), 'table')[0];
     if (!table) throw new AffaldDKNoConnection('AffaldOnline: no table in showInfo.php response');
     const results: MaterielRow[] = [];
     // The fraction cell contains a nested table; only the outer table's direct rows carry date/fraction.
@@ -335,17 +331,16 @@ export class IkastBrandeAPI extends ProviderBase {
 
   /** The "Mine ordninger" table -> one row per container with its next pickup. */
   parseTable(html: string): MaterielRow[] {
-    const $ = cheerio.load(html);
-    const table = $('table').first();
-    const headers = table.find('tr').first().children('th, td').toArray().map((c) => textStrip(c));
+    const table = findAll(parseHtml(html), 'table')[0];
+    const headers = childTags(findAll(table, 'tr')[0], ['th', 'td']).map((c) => textStrip(c));
     if (headers[3] !== 'Kommende tømninger') throw new AffaldDKNoConnection('Ikast-Brande: unexpected page layout');
     const data: MaterielRow[] = [];
-    table.find('tr').each((_i, row) => {
-      const cells = $(row).find('td').toArray();
-      if (!cells.length) return;
+    for (const row of findAll(table, 'tr')) {
+      const cells = findAll(row, 'td');
+      if (!cells.length) continue;
       const rowData = cells.map((c) => textStrip(c, ' '));
       if (rowData[3]) data.push({ Materiel: rowData[0], 'Tømningsdag': nextUpcomingDayMonth(rowData[3], this.today) });
-    });
+    }
     return data;
   }
 
@@ -372,15 +367,13 @@ export class WasteWatchAPI extends ProviderBase {
     const html = await this.http.get<string>('https://www.tonfor.dk/affald/toemmedatoer/dine-toemmedatoer', {
       params: { postnr: zipcode, vejnavn: road, husnummer: number, bogstav: letter, Lavopslag: 'Lav opslag' }, text: true,
     });
-    const $ = cheerio.load(html);
+    // The first link after the first heading
     let seenH2 = false;
-    let href: string | undefined;
-    $('h2, a[href]').each((_i, el) => {
-      if (href) return;
-      if ((el as any).name === 'h2') seenH2 = true;
-      else if (seenH2) href = $(el).attr('href');
-    });
-    return href;
+    for (const el of findAll(parseHtml(html), ['h2', 'a'])) {
+      if (el.tagName === 'h2') seenH2 = true;
+      else if (seenH2 && attr(el, 'href')) return attr(el, 'href');
+    }
+    return undefined;
   }
 
   async fetchRaw(addressId: string): Promise<any[]> {
